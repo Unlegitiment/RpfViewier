@@ -197,7 +197,7 @@ namespace legit {
         ~fiFile() {
             if (m_Handle) { CloseHandle(m_Handle); m_Handle = 0; }
         }
-        void* GetHandle() {
+        void* GetHandle() const {
             return m_Handle;
         }
     private:
@@ -245,7 +245,7 @@ struct RPFFileEntry {
     }
 };
 
-struct RPFEntry {
+struct rpfEntry {
     unsigned long NameOffset : 24;
     unsigned long EntryType : 8;
     unsigned long OffsetOrTOCEntryIndex;
@@ -269,7 +269,7 @@ public:
         return m_pParent != nullptr;
     }
 public:
-    const RPFEntry& GetInformation() const {
+    const rpfEntry& GetInformation() const {
         return this->m_Entry;
     }
     void AddChild(rpfPackNode* pNode) {
@@ -295,7 +295,7 @@ public:
         m_Children.clear();
     }
 private:
-    RPFEntry m_Entry;
+    rpfEntry m_Entry;
     rpfPackNode* m_pParent = nullptr;
     std::vector<rpfPackNode*> m_Children;
 };
@@ -303,6 +303,126 @@ void PrintHeader(RPFHeader& Header) {
     PrintDword(Header.Version);
     printf(" File Details: %ld %ld\n", Header.TOCSizeInBytes, Header.NumberOfEntries);
 }
+class litString {
+public:
+    litString() = default;
+    explicit litString(const std::string& Str) {
+        this->Size = Str.size();
+        Buffer = new char[Str.size() + 1];
+        memcpy(Buffer, Str.data(), Str.size()); 
+        Buffer[Str.size()] = '\0';
+    }
+    
+    litString(const char*&& R_VALUE_STRING) { // should be a literal lmao. 
+        auto res = strnlen_s(R_VALUE_STRING, 256);
+        this->Size = res;
+        Buffer = new char[res] {0};
+        memcpy(Buffer, R_VALUE_STRING, res); // assuming lmao.
+    }
+    litString(const litString& copy) : Buffer(nullptr), Size(copy.Size){
+        Buffer = new char[Size];
+        memcpy(Buffer, copy.Buffer, Size);
+    }
+    litString(litString&& move) noexcept : Buffer(move.Buffer), Size(move.Size){
+        move.Buffer = 0;
+        move.Size = 0;
+    }
+    litString& operator=(litString&& move) noexcept {
+        if (this->Buffer) {
+            delete[] Buffer;
+        }
+        this->Size = move.Size;
+        this->Buffer = move.Buffer;
+        move.Buffer = 0;
+        move.Size = 0;
+        return *this;
+    }
+    litString& operator=(const litString& copy) {
+        if (this->Buffer) {
+            delete[] Buffer;
+        }
+        this->Size = copy.Size;
+        Buffer = new char[Size];
+        memcpy(this->Buffer, copy.Buffer, Size);
+        return *this;
+    }
+    bool operator==(const litString& str) const {
+        return strncmp(this->Buffer, str.Buffer, min(str.Size, this->Size)) == 0;
+    }
+    bool operator==(const std::string& str) const {
+        return std::string(this->Buffer) == str;
+    }
+    unsigned long long GetSize() const {
+        return this->Size;
+    }
+    constexpr const char* GetString() const {
+        return this->Buffer;
+    }
+    ~litString() {
+        delete[] Buffer;
+        Buffer = 0;
+    }
+private:
+    char* Buffer = 0;
+    unsigned long long Size = 0;
+};
+class fiLocator {
+public:
+    fiLocator(const char* Basis) {
+        int res = strnlen_s(Basis, 256); // MAX_PATH 256;
+        std::string str{};
+        for (int i = 0; i < res; i++) {
+            char A = Basis[i];
+
+            if (A == '/' || A == '\\') {
+                m_StringArr.emplace_back(str);
+                str.clear();
+                continue; // skip character ??
+            }
+            str += A;
+        }
+        m_StringArr.emplace_back(str);
+    }
+    std::vector<litString>& Paths() {
+        return this->m_StringArr;
+    }
+private:
+    std::vector<litString> m_StringArr;
+};
+class rpfDataAction {
+public:
+    /*
+        Does NOT create new threads or worker threads. (I am unfamiliar with the concept as of RIGHT now.
+    */
+    virtual legit::Byte* DecompressSync(legit::Byte* Compressed, const rpfEntry& ent) {
+        if (!IsCompressed(ent)) return nullptr;
+        legit::Byte* pUncompressed = new legit::Byte[ent.UncompressedSizeOrCountOfEntries];
+        z_stream Stream{};
+        Stream.next_in = Compressed;
+        Stream.avail_in = ent.SizeOrCountOfEntries;
+        Stream.next_out = pUncompressed;
+        Stream.avail_out = ent.UncompressedSizeOrCountOfEntries;
+        if (inflateInit2(&Stream, -MAX_WBITS) != Z_OK) {
+            printf("Failed to init inflate!\n");
+            return nullptr;
+        }
+        while (inflate(&Stream, Z_FINISH) != Z_STREAM_END) {
+
+        }
+        inflateEnd(&Stream);
+        return pUncompressed;
+    }
+    virtual void Unencrypt(void) { // This is for later. 
+
+    }
+protected:
+    bool IsCompressed(const rpfEntry& ent) {
+        return ent.SizeOrCountOfEntries != ent.UncompressedSizeOrCountOfEntries;
+    }
+private:
+
+};
+
 class CRagePackFile {
 public:
     static constexpr unsigned long MAGIC_VAL = 'RPF0';
@@ -326,25 +446,23 @@ public:
         m_Header = ReadHeader(false);
         PrintHeader(m_Header);
 
-      std::vector<RPFEntry> Entries{};
+      std::vector<rpfEntry> Entries{};
         Entries.reserve(m_Header.NumberOfEntries);
         m_File.MovePointerTo(2048, legit::fiConstants::Beginning);
         for (int i = 0; i < m_Header.NumberOfEntries; i++) {
-            RPFEntry Entry{};
+            rpfEntry Entry{};
             Reader.ReadStructSync(Entry);
             Entries.push_back(Entry);
         }
         BuildTree(Entries);
         Traverse(Root, 0); 
-        /*
-            hey look recursion expanded. thats cool.
-        */
-        auto res = GoToFile("net.xml"); // so this is cool, but we actually need it to be a DIRECTORY not just a file name. Else if we create something further up of the same name it WILL break.
+
+        auto res = GoToFile("./itz/itzdata.xml");
         if (!res) {
             printf("couldn't find xml\n");
             return;
         }
-        
+        printf("%s\n", GetName(res->GetInformation()).c_str());
         legit::Byte* pCompressed = new legit::Byte[res->GetInformation().SizeOrCountOfEntries]{0};
         m_File.MovePointerTo(res->GetInformation().OffsetOrTOCEntryIndex, legit::fiConstants::Beginning);
         m_File.ReadSync(pCompressed, res->GetInformation().SizeOrCountOfEntries);
@@ -353,22 +471,15 @@ public:
             for (int i = 0; i < res->GetInformation().UncompressedSizeOrCountOfEntries; i++) {
                 printf("%c", Result[i]);
             }
+        } else {
+            for (int i = 0; i < res->GetInformation().SizeOrCountOfEntries; i++) {
+                printf("%c", pCompressed[i]);
+            }
         }
     }
-    legit::Byte* Decompress(legit::Byte* pCompressed, const RPFEntry& ent) {
-        legit::Byte* pUncompressed = new legit::Byte[ent.UncompressedSizeOrCountOfEntries];
-        z_stream Stream{};
-        Stream.next_in = pCompressed;
-        Stream.avail_in = ent.SizeOrCountOfEntries;
-        Stream.next_out = pUncompressed;
-        Stream.avail_out = ent.UncompressedSizeOrCountOfEntries;
-        if (inflateInit2(&Stream, -MAX_WBITS) != Z_OK) {
-            printf("Failed to init inflate!\n");
-            return nullptr;
-        }
-        int ret = inflate(&Stream, Z_FINISH);
-        inflateEnd(&Stream);
-        return pUncompressed;
+    legit::Byte* Decompress(legit::Byte* pCompressed, const rpfEntry& ent) {
+        rpfDataAction action{};
+        return action.DecompressSync(pCompressed, ent);
     }
 
     void Traverse(rpfPackNode* pNode, int CurrentDirectory) {
@@ -391,32 +502,28 @@ public:
             }
         }
     }
-    rpfPackNode* GoToFile(const char* String) {
-        legit::fiByteReader Reader = legit::fiByteReader(m_File);
-        for (const auto& rNode : Root->GetChildren()) {
-            auto str = GetName(rNode->GetInformation());
-            if (str == std::string(String)) {
-                return rNode;
-            }
+    rpfPackNode* GoToFile(const char* Path) { 
+        fiLocator l = Path;
+        for (auto& p : l.Paths()) {
+            printf("%s\n", p.GetString());
         }
-        return FindNode(Root, String);
+
+        return FindNode(Root, l, 0);
     }
-    rpfPackNode* FindNode(rpfPackNode* pNode, const std::string& Id) {
-        /*
-            BaseCase -> Work -> Traverse.
-        */
-        if (GetName(pNode->GetInformation()) == Id) {
+    rpfPackNode* FindNode(rpfPackNode* pNode, fiLocator& li, int idx) {
+        if (idx >= li.Paths().size()) return nullptr; // wouldn't exist in this directory anyways.
+        auto a = GetName(pNode->GetInformation());
+        printf("Searching %s\n", a.c_str());
+        if (a == std::string((li.Paths().end() - 1)->GetString())) {
             return pNode;
         }
-        for (const auto& a : pNode->GetChildren()) {
-            auto res = FindNode(a, Id);
-            if (res) {
-                return res;
-            }
+        for (const auto& child : pNode->GetChildren()) {
+            auto res = FindNode(child, li, idx + 1);
+            if (res) return res;
         }
-        return nullptr; // we could not find the file?
+        return nullptr;
     }
-    std::string GetName(const RPFEntry& ent) {
+    std::string GetName(const rpfEntry& ent) {
         legit::fiByteReader Reader = legit::fiByteReader(m_File);
         int Offset = GetNameStart() + ent.NameOffset;
         m_File.MovePointerTo(Offset, legit::fiConstants::Beginning);
@@ -436,8 +543,8 @@ public:
         delete Root;
     }
 private:
-    rpfPackNode* BuildNode(std::vector<RPFEntry>& Entries, int Index, rpfPackNode* pParentNode) {
-        RPFEntry& entry = Entries[Index];
+    rpfPackNode* BuildNode(std::vector<rpfEntry>& Entries, int Index, rpfPackNode* pParentNode) {
+        rpfEntry& entry = Entries[Index];
         rpfPackNode* pNode = new rpfPackNode();
         pNode->m_pParent = pParentNode;
         pNode->m_Entry = entry;
@@ -451,7 +558,7 @@ private:
         }
         return pNode;
     }
-    void BuildTree(std::vector<RPFEntry>& Entries) {
+    void BuildTree(std::vector<rpfEntry>& Entries) {
         Root = BuildNode(Entries, 0, nullptr);
     }
     RPFHeader ReadHeader(bool ResetPosition) {
