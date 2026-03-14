@@ -244,7 +244,6 @@ struct RPFFileEntry {
         return UncompressedSize != Size;
     }
 };
-
 struct rpfEntry {
     unsigned long NameOffset : 24;
     unsigned long EntryType : 8;
@@ -274,13 +273,6 @@ public:
     }
     void AddChild(rpfPackNode* pNode) {
         this->m_Children.push_back(pNode);
-    }
-    void TransferOwnershipOfChild(rpfPackNode* pNode, int NodeIndex) {
-        if (!pNode) {
-            return;
-        }
-        pNode->AddChild(m_Children[NodeIndex]);
-        m_Children.erase(m_Children.begin() + NodeIndex);
     }
     rpfPackNode* GetParent() {
         return this->m_pParent;
@@ -455,59 +447,19 @@ public:
             Entries.push_back(Entry);
         }
         BuildTree(Entries);
-        Traverse(Root, 0); 
-
-        auto res = GoToFile("./itz/itzdata.xml");
-        if (!res) {
-            printf("couldn't find xml\n");
-            return;
-        }
-        printf("%s\n", GetName(res->GetInformation()).c_str());
-        legit::Byte* pCompressed = new legit::Byte[res->GetInformation().SizeOrCountOfEntries]{0};
-        m_File.MovePointerTo(res->GetInformation().OffsetOrTOCEntryIndex, legit::fiConstants::Beginning);
-        m_File.ReadSync(pCompressed, res->GetInformation().SizeOrCountOfEntries);
-        auto* Result = Decompress(pCompressed, res->GetInformation());
-        if (Result) {
-            for (int i = 0; i < res->GetInformation().UncompressedSizeOrCountOfEntries; i++) {
-                printf("%c", Result[i]);
-            }
-        } else {
-            for (int i = 0; i < res->GetInformation().SizeOrCountOfEntries; i++) {
-                printf("%c", pCompressed[i]);
-            }
-        }
+    }
+    rpfPackNode* GetRoot() {
+        return this->Root;
     }
     legit::Byte* Decompress(legit::Byte* pCompressed, const rpfEntry& ent) {
         rpfDataAction action{};
         return action.DecompressSync(pCompressed, ent);
     }
-
-    void Traverse(rpfPackNode* pNode, int CurrentDirectory) {
-        legit::fiByteReader Reader = legit::fiByteReader(m_File);
-        for (const auto& Child : pNode->GetChildren()) {
-            int Offset = GetNameStart() + Child->GetInformation().NameOffset;
-            m_File.MovePointerTo(Offset, legit::fiConstants::Beginning);
-            for (int i = 0; i < CurrentDirectory; i++) {
-                printf("\t");
-            }
-            unsigned char Character;
-            Reader.ReadBytesSync(&Character, 1);
-            while (Character) {
-                printf("%c", Character);
-                Reader.ReadBytesSync(&Character, 1);
-            }
-            printf("\n");
-            if (Child->GetInformation().IsDirectory()) {
-                Traverse(Child, CurrentDirectory + 1);
-            }
-        }
-    }
-    rpfPackNode* GoToFile(const char* Path) { 
+    rpfPackNode* FindFile(const char* Path) { 
         fiLocator l = Path;
         for (auto& p : l.Paths()) {
             printf("%s\n", p.GetString());
         }
-
         return FindNode(Root, l, 0);
     }
     rpfPackNode* FindNode(rpfPackNode* pNode, fiLocator& li, int idx) {
@@ -575,160 +527,9 @@ private:
     legit::fiFile m_File;
 };
 
-RPFHeader ReadHeader(legit::fiFile& file, bool ResetPosition) {
-    legit::fiByteReader Reader = legit::fiByteReader(file);
-    RPFHeader header{};
-    Reader.ReadStructSync(header);
-    if (ResetPosition) {
-        file.MovePointerTo(0, legit::fiConstants::Beginning);
-    }
-    return header;
-}
-void DumpSceneGraph(legit::fiFile& File, RPFHeader& Header) {
-    using namespace legit;
-    fiByteReader Reader{File};
-    RPFFileEntry TargetData{};
-    for (int i = 0; i < Header.NumberOfEntries; i++) {
-        File.MovePointerTo(2048 + (sizeof(RPFFileEntry) * i), fiConstants::Beginning);
-        RPFFileEntry Entry{};
-        Reader.ReadStructSync(Entry);
-        File.MovePointerTo(GetFirstCharOfNames(Header.NumberOfEntries) + Entry.NameOffset, fiConstants::Beginning);
-        std::string Str{};
-        char Character = 0;
-        Reader.ReadStructSync(Character);
-        while (Character) {
-            Str += Character;
-            Reader.ReadStructSync(Character);
-        }
-        if (Entry.EntryType != 0) {
-            printf("Directory Found: %s Type: %d\n", Str.c_str(), Entry.EntryType);
-        }
-        if (Str == "scenegraph.xml") {
-            printf("TargetFile Found. After %d iterations\n", i);
-            TargetData = Entry;
-            break; // we don't need to check beyond this.
-        }
-    }
-    legit::Byte* pCompressed = new legit::Byte[TargetData.Size];
-    File.MovePointerTo(TargetData.Offset, fiConstants::Beginning);
-    Reader.ReadBytesSync(pCompressed, TargetData.Size);
-    legit::Byte* pUncompressed = nullptr;
-    if (TargetData.IsCompressed()) {
-        pUncompressed = new legit::Byte[TargetData.UncompressedSize];
-        z_stream Stream{};
-        Stream.next_in = pCompressed;
-        Stream.avail_in = TargetData.Size;
-        Stream.next_out = pUncompressed;
-        Stream.avail_out = TargetData.UncompressedSize;
-        if (inflateInit2(&Stream, -MAX_WBITS) != Z_OK) {
-            printf("Failed to init inflate!\n");
-            return;
-        }
-        int ret = inflate(&Stream, Z_FINISH);
-        inflateEnd(&Stream);
-    }
-    if (!pUncompressed && TargetData.IsCompressed()) { // we've hit a weird state where either z_lib hasn't finished or something fishy is going on with the Uncompressed's Memory. Thus we are just going to return.
-        return;
-    }
-    for (int i = 0; i < TargetData.UncompressedSize; i++) {
-        printf("%c", pUncompressed[i]);
-    }
-    delete[] pUncompressed;
-    delete[] pCompressed;
-}
 int main() {
     using namespace legit;
     const char* PATH = "D:/xenia_canary/Games/Rockstar Games Presents Table Tennis (USA, Europe) (En,Fr,De,Es,It)/assets/assets.rpf";
-/*    fiFile File = fiFile(PATH);
-    if (!File.IsHandleValid()) {
-        sysLiveResource res = sysWindowsErrHandler::GetLastErrorAsString();
-        printf("Result: 0x%X String: %ws", sysWindowsErrHandler::GetLastErr(), res.GetBlock());
-        return 1;
-    }
-    RPFHeader header = ReadHeader(File, true);
-    PrintHeader(header);*/
     CRagePackFile Pack = CRagePackFile(PATH);
-    //DumpSceneGraph(File, header);
-    return 0;
-}
-int ommain()
-{
-    const char* PATH = "D:/xenia_canary/Games/Rockstar Games Presents Table Tennis (USA, Europe) (En,Fr,De,Es,It)/assets/assets.rpf";
-    std::cout << PATH << "\n";
-    HANDLE handle = CreateFileA(PATH, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    long long lpNewFilePointer = 0;
-    legit::SetFilePointer(handle, 0, &lpNewFilePointer, FILE_END);
-    long long FileSize = 0;
-    if (!GetFileSizeEx(handle, (PLARGE_INTEGER)&FileSize)) { // as per standard with windows they don't deprecate for shit. or move to a legacy library. GetFileSize and GetFileSizeEx sum of the dumbest shit ever. 
-        PrintErr();
-    } // grrrrrrrrrr
-    legit::SetFilePointer(handle, 0, &lpNewFilePointer, FILE_BEGIN); // pointer to beginning.
-    RPFHeader Header{};
-    if (!ReadBytesOfSize(handle, Header)) {
-        PrintErr(); // GetLastError.
-        return 1; // FAILED TO READ FILE OF SIZE! LAST ERROR PRINTED!;
-    }
-    if (Header.Version == '0FPR') {
-        printf("%c%c%c%c\n", (Header.Version & 0xff), (Header.Version >> 8) & 0xff, (Header.Version >> 16) & 0xff, (Header.Version >> 24) & 0xff);
-        printf("File Details: %ld %ld\n", Header.TOCSizeInBytes, Header.NumberOfEntries);
-    } else {
-        printf("Woopsies. Try to look at the byte order!");
-    }
-
-    legit::SetFilePointer(handle, 2048, &lpNewFilePointer, FILE_BEGIN);
-    std::unordered_map<std::string, RPFFileEntry> Entries{};
-    for (int i = 0; i < Header.NumberOfEntries; i++) {
-        RPFFileEntry Entry{};
-        if (!ReadBytesOfSize(handle, Entry)) {
-            PrintErr();
-            continue;
-        }
-        auto Position = GetFirstCharOfNames(Header.NumberOfEntries);
-        Position += Entry.NameOffset;
-        legit::SetFilePointer(handle, Position, NULL, FILE_BEGIN); // from the beginning.
-        std::string str{};
-        char current = 0;
-        while (ReadBytesOfSize(handle, current) && current) {
-            str += current;
-        }
-        printf("%s - NameOffset = %d; EntryType = %d; Offset = %d; Size = %d; UncompressedSize = %d; \n", str.c_str(), Entry.NameOffset, Entry.EntryType, Entry.Offset, Entry.Size, Entry.UncompressedSize);
-        legit::SetFilePointer(handle, lpNewFilePointer + sizeof(RPFFileEntry), &lpNewFilePointer, FILE_BEGIN);
-        Entries.insert({str, Entry});
-    }
-    RPFFileEntry* Target{};
-    for (auto& [key, val] : Entries) {
-        if (key == "paddle_usa.rpf") {
-            Target = &val;
-            break;
-        }
-    }
-    if (!Target) {
-        printf("couldn't find target");
-        return 1;
-    }
-    long long CurrentPosition = 0;
-
-    legit::Byte* CompressedBytes = new legit::Byte[Target->Size];
-    legit::SetFilePointer(handle, Target->Offset, &CurrentPosition, FILE_BEGIN);
-    if (!ReadByteSequence(handle, CompressedBytes, Target->Size)) {
-        printf("Couldn't read full byte sequence.\n");
-        return 2;
-    }
-    legit::Byte* UncompressedBytes = new legit::Byte[Target->UncompressedSize];
-    if (Target->UncompressedSize != Target->Size) {
-        z_stream Stream{};
-        Stream.next_in = CompressedBytes;
-        Stream.avail_in = Target->Size;
-        Stream.next_out = UncompressedBytes;
-        Stream.avail_out = Target->UncompressedSize;
-        if (inflateInit2(&Stream, -MAX_WBITS) != Z_OK) {
-            printf("Failed to init inflate!\n");
-            return 3;
-        }
-        int ret = inflate(&Stream, Z_FINISH);
-        inflateEnd(&Stream);
-    }
-    //PerformSecondRPFRead(CompressedBytes);
-    CloseHandle(handle);
     return 0;
 }
